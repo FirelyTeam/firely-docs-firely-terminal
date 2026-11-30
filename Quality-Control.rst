@@ -95,7 +95,9 @@ read the other:
   ``issue.details.coding``.
 
 The extension of the ``--output`` file decides the format: ``.json`` or ``.xml``. Save it outside
-your project folder, or the next ``fhir check`` reads it as part of your project.
+your project folder, or the next ``fhir check`` reads it as part of your project. The file is also
+written when ``--fail-on`` makes ``fhir check`` exit 1, so you can gate a pipeline and still report
+on the results. See :ref:`full_validation_example`.
 
 .. note::
    Before Firely Terminal 4.0.0, ``--push`` gave a single OperationOutcome, with the message in
