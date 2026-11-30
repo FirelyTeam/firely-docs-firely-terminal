@@ -164,8 +164,8 @@ into exit code 1:
 ``--fail-on`` was added in Firely Terminal 4.0.0. The older ``--fail`` flag still works but is
 deprecated: on ``fhir check`` it exits 1 on *any* issue, warnings and information included.
 
-One flag is enough for most pipelines. If you also want a report or an artifact out of the run, see
-:ref:`the full example <full_validation_example>`, which gates differently and explains why.
+One flag is enough for most pipelines. If you also want a report or an artifact out of the run, add
+``--output`` and see :ref:`the full example <full_validation_example>`.
 
 .. _firely_terminal_pipeline_action:
 
@@ -393,15 +393,19 @@ A full example with a report and an artifact
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The lean version tells you the build failed; you then read the log to find out why. This version
-turns that log into a markdown report attached to the run summary, and publishes the log itself as
-an artifact — which is what you want when the pipeline runs on pull requests, or when someone else
-has to act on the findings.
+also saves the results to a file, turns them into a markdown report attached to the run summary, and
+publishes the file as an artifact — which is what you want when the pipeline runs on pull requests,
+or when someone else has to act on the findings.
 
-The report is built by parsing ``fhir check``'s console output, because the console output names the
-file each issue came from, which is the first thing anyone asks about a failed validation run. From
-Firely Terminal 4.0.0, ``fhir check --output qc.json`` gives the same results as a machine-readable
-Bundle with one OperationOutcome per file (see :ref:`quality_control`), which is a sturdier source
-for a report of your own than the console output.
+From Firely Terminal 4.0.0, ``fhir check --output qc.json`` saves the results as a Bundle with one
+OperationOutcome per file (see :ref:`quality_control`). Every issue in it carries its file,
+severity, code, location and message, so a report is a matter of reading JSON — no parsing of
+console output. The file is written even when ``--fail-on`` makes ``fhir check`` exit 1, so the check
+step stays the gate and the report steps only report.
+
+.. note::
+   Pipelines written for earlier versions often ran ``fhir check --push``, then ``fhir save``, and
+   wrapped the result into a Bundle with ``jq``. ``--output`` replaces all three.
 
 It works like this:
 
@@ -410,24 +414,67 @@ It works like this:
 #. Fail early if ``package.json`` is missing, then ``fhir config regenerate on`` and ``fhir restore``.
    ``regenerate on`` forces snapshots to be rebuilt from the differentials instead of trusting
    snapshots committed to the repository, so CI validates what your differentials actually say.
-#. Run ``fhir check <series>`` and ``tee`` the output to ``validation-check.log``.
-#. Parse that log into a markdown report — counts per rule, the files with the most issues, then
-   every issue grouped by rule — and **exit 1 if there are errors or fatals**. This step is the gate.
-#. Attach the report to the run summary and publish the log, both unconditionally so they survive a
-   failing run.
+#. Run ``fhir check <series> --fail-on error --output <file>``. This step is the gate. Write the file
+   outside the repository checkout, or the next ``fhir check`` reads it as part of your project.
+#. Turn the Bundle into a markdown report — issue counts per file, then every issue — and attach it
+   to the run summary.
+#. Publish the Bundle as an artifact, for anyone who wants the raw results or a tool of their own.
 
-.. warning::
-   The report parses console output, which is not a stable contract. If a future Firely Terminal
-   release changes the layout of ``fhir check``'s output, the report needs adjusting — the counts in
-   the ``FAIL:`` summary line are the quickest way to spot that the parser has drifted.
+The last two steps run unconditionally, so they also run on the failing builds that need them most.
+
+Both pipelines below call the same report script. Save it in your repository as
+``scripts/qc-report.py``:
+
+.. code-block:: python
+
+    import collections, json, sys
+
+    # fhir check --output writes a Bundle with one OperationOutcome per file. The file name is in the
+    # operationoutcome-file extension; issues for the whole project have no file.
+    FILE = 'http://hl7.org/fhir/StructureDefinition/operationoutcome-file'
+    ORDER = ['fatal', 'error', 'warning', 'information']
+
+    issues = []
+    for entry in json.load(open(sys.argv[1], encoding='utf-8')).get('entry', []):
+        oo = entry['resource']
+        file = next((x['valueString'] for x in oo.get('extension', []) if x['url'] == FILE), '(project)')
+        for i in oo.get('issue', []):
+            details = i.get('details', {})
+            issues.append({'file': file, 'sev': i['severity'], 'msg': details.get('text', ''),
+                           'code': ', '.join(c.get('code', '') for c in details.get('coding', [])),
+                           'loc': ', '.join(i.get('expression', [])) or '-'})
+
+    cell = lambda s: s.replace('|', r'\|')
+    by_sev = collections.Counter(i['sev'] for i in issues)
+    out = ['# FHIR Validation Report', '']
+    if not issues:
+        out.append('No validation issues found.')
+    else:
+        files = collections.Counter(i['file'] for i in issues)
+        out += ['**%s** in %d file(s).' % (', '.join('%d %s' % (by_sev[s], s) for s in ORDER if by_sev[s]),
+                                           len(files)), '',
+                '| File | Errors | Warnings | Info |', '|---|--:|--:|--:|']
+        for f, _ in files.most_common():
+            c = collections.Counter(i['sev'] for i in issues if i['file'] == f)
+            out.append('| `%s` | %d | %d | %d |' % (f, c['fatal'] + c['error'], c['warning'], c['information']))
+        out += ['', '## Issues', '', '| Severity | File | Code | Location | Message |', '|---|---|---|---|---|']
+        for i in sorted(issues, key=lambda i: (ORDER.index(i['sev']), i['file'])):
+            out.append('| %s | `%s` | `%s` | `%s` | %s |' % (i['sev'], i['file'], i['code'], i['loc'], cell(i['msg'])))
+
+    report = '\n'.join(out) + '\n'
+    open('validation-report.md', 'w', encoding='utf-8').write(report)
+    print(report)
+
+The report groups issues by file, because the Bundle names the file but not the rule that raised
+the issue. The code in ``issue.details.coding`` tells you what kind of issue it is.
 
 **Azure DevOps:**
 
 .. code-block:: yaml
 
     # Firely Terminal FHIR resource validation.
-    # Requires a package.json in the repo root. Define SIMPLIFIER_USERNAME and
-    # SIMPLIFIER_PASSWORD as *secret* pipeline variables, or in a linked variable group.
+    # Requires a package.json in the repo root and scripts/qc-report.py. Define SIMPLIFIER_USERNAME
+    # and SIMPLIFIER_PASSWORD as *secret* pipeline variables, or in a linked variable group.
 
     trigger:
       branches:
@@ -443,6 +490,8 @@ It works like this:
       FIRELY_TERMINAL_VERSION: 4.0.0
       # Rule series name = the "<series>.rules.yaml" filename prefix, not a path.
       QC_RULE_SERIES: myrules
+      # Outside the checkout, or the next fhir check reads it as part of the project.
+      QC_OUTPUT: $(Build.ArtifactStagingDirectory)/qc.json
 
     steps:
       - task: UseDotNet@2
@@ -472,97 +521,28 @@ It works like this:
           fhir restore
         displayName: FHIR dependency restore
 
-      - script: |
-          set -euo pipefail
-          # Exits 0 on findings, non-zero when it can't run. Only the console output names the
-          # file per issue, so the log is the report source.
-          fhir check $(QC_RULE_SERIES) | tee validation-check.log
+      - script: fhir check $(QC_RULE_SERIES) --fail-on error --output "$(QC_OUTPUT)"
         displayName: Run quality control checks
+        # The gate: exits 1 on errors, and still writes the Bundle for the steps below.
 
       - script: |
           set -euo pipefail
-          python3 - <<'PY'
-          import collections, sys
-
-          # fhir check prints, per issue: the rule description, the file, "Error:/Warning: <message>",
-          # an optional "At: <fhirpath>" and a "<system>|<code>" line. Project-level rules report
-          # without a file. A file line is a bare path; a rule line is a sentence with spaces.
-          SEV = {'Fatal': 'fatal', 'Error': 'error', 'Warning': 'warning',
-                 'Info': 'information', 'Information': 'information'}
-          SKIP = ('FAIL', 'STATUS', 'SUCCESS', 'Rule completed')
-          is_path = lambda s: bool(s.strip()) and ' ' not in s.strip()
-
-          issues, rule, prev = [], '(no rule)', ''
-          for ln in open('validation-check.log', encoding='utf-8').read().splitlines():
-              if ln.strip() and not ln.startswith(' '):
-                  key = ln.split(':', 1)[0]
-                  if key in SEV:
-                      issues.append({'rule': rule, 'sev': SEV[key], 'code': '', 'loc': '',
-                                     'file': prev.strip() if is_path(prev) else '-',
-                                     'msg': ln.split(': ', 1)[-1]})
-                  elif ln.startswith('At: ') and issues:
-                      issues[-1]['loc'] = ln[4:]
-                  elif ln.startswith(('http://', 'https://')) and issues:
-                      issues[-1]['code'] = ln.rsplit('|', 1)[-1]
-                  elif not ln.startswith(SKIP) and not is_path(ln):
-                      rule = ln
-              prev = ln
-
-          ORDER = ['fatal', 'error', 'warning', 'information']
-          cell = lambda s: s.replace('|', '\\|')
-          by_sev = collections.Counter(i['sev'] for i in issues)
-          out = ['# FHIR Validation Report', '']
-          if not issues:
-              out.append('No validation issues found.')
-          else:
-              files = collections.Counter(i['file'] for i in issues if i['file'] != '-')
-              rules = list(dict.fromkeys(i['rule'] for i in issues))
-              out += ['**%s** in %d file(s), from %d rule(s).' % (
-                      ', '.join('%d %s%s' % (by_sev[s], s, '' if by_sev[s] == 1 else 's')
-                                for s in ORDER if by_sev[s]),
-                      len(files), len(rules)), '',
-                      '| Rule | Errors | Warnings | Info |', '|---|--:|--:|--:|']
-              for r in rules:
-                  c = collections.Counter(i['sev'] for i in issues if i['rule'] == r)
-                  out.append('| %s | %d | %d | %d |' % (cell(r), c['error'] + c['fatal'],
-                                                        c['warning'], c['information']))
-              top = files.most_common(10)
-              out += ['', '## Files with the most issues', '']
-              if len(files) > len(top):
-                  out += ['Showing the top %d of %d files.' % (len(top), len(files)), '']
-              out += ['| File | Issues |', '|---|--:|']
-              out += ['| `%s` | %d |' % (f, c) for f, c in top]
-              out += ['', '## Issues per rule']
-              for r in rules:
-                  out += ['', '### %s' % r, '',
-                          '| Severity | File | Code | Location | Message |', '|---|---|---|---|---|']
-                  for i in sorted((i for i in issues if i['rule'] == r),
-                                  key=lambda i: (ORDER.index(i['sev']), i['file'])):
-                      out.append('| %s | `%s` | `%s` | `%s` | %s |' % (
-                          i['sev'], i['file'], i['code'], i['loc'] or '-', cell(i['msg'])))
-
-          report = '\n'.join(out) + '\n'
-          open('validation-report.md', 'w', encoding='utf-8').write(report)
-          print(report)
-          sys.exit(1 if by_sev['error'] + by_sev['fatal'] else 0)
-          PY
-        displayName: Generate validation report
-        # This step is the pass/fail gate: it exits 1 when there are errors or fatals.
-
-      - script: echo "##vso[task.uploadsummary]$(System.DefaultWorkingDirectory)/validation-report.md"
+          python3 scripts/qc-report.py "$(QC_OUTPUT)"
+          echo "##vso[task.uploadsummary]$(System.DefaultWorkingDirectory)/validation-report.md"
         displayName: Attach report to build summary
         condition: succeededOrFailed()
 
       - task: PublishPipelineArtifact@1
-        displayName: Publish validation artifacts
+        displayName: Publish validation results
         condition: succeededOrFailed()
         inputs:
-          targetPath: validation-check.log
+          targetPath: $(QC_OUTPUT)
           artifact: fhir-validation-results
 
-**GitHub Actions** — the same pipeline. Only the reporting plumbing differs:
-``$GITHUB_STEP_SUMMARY`` instead of ``task.uploadsummary``, ``actions/upload-artifact`` instead of
-``PublishPipelineArtifact@1``, and ``if: always()`` instead of ``condition: succeededOrFailed()``.
+**GitHub Actions** — the same pipeline. Only the plumbing differs: ``$RUNNER_TEMP`` instead of
+``Build.ArtifactStagingDirectory``, ``$GITHUB_STEP_SUMMARY`` instead of ``task.uploadsummary``,
+``actions/upload-artifact`` instead of ``PublishPipelineArtifact@1``, and ``if: always()`` instead of
+``condition: succeededOrFailed()``.
 
 .. code-block:: yaml
 
@@ -613,107 +593,23 @@ It works like this:
               fhir restore
 
           - name: Run quality control checks
-            run: |
-              set -euo pipefail
-              # Exits 0 on findings, non-zero when it can't run. Only the console output names the
-              # file per issue, so the log is the report source.
-              fhir check "$QC_RULE_SERIES" | tee validation-check.log
-
-          - name: Generate validation report
-            # This step is the pass/fail gate: it exits 1 when there are errors or fatals.
-            run: |
-              set -euo pipefail
-              python3 - <<'PY'
-              import collections, sys
-
-              # fhir check prints, per issue: the rule description, the file, "Error:/Warning: <message>",
-              # an optional "At: <fhirpath>" and a "<system>|<code>" line. Project-level rules report
-              # without a file. A file line is a bare path; a rule line is a sentence with spaces.
-              SEV = {'Fatal': 'fatal', 'Error': 'error', 'Warning': 'warning',
-                     'Info': 'information', 'Information': 'information'}
-              SKIP = ('FAIL', 'STATUS', 'SUCCESS', 'Rule completed')
-              is_path = lambda s: bool(s.strip()) and ' ' not in s.strip()
-
-              issues, rule, prev = [], '(no rule)', ''
-              for ln in open('validation-check.log', encoding='utf-8').read().splitlines():
-                  if ln.strip() and not ln.startswith(' '):
-                      key = ln.split(':', 1)[0]
-                      if key in SEV:
-                          issues.append({'rule': rule, 'sev': SEV[key], 'code': '', 'loc': '',
-                                         'file': prev.strip() if is_path(prev) else '-',
-                                         'msg': ln.split(': ', 1)[-1]})
-                      elif ln.startswith('At: ') and issues:
-                          issues[-1]['loc'] = ln[4:]
-                      elif ln.startswith(('http://', 'https://')) and issues:
-                          issues[-1]['code'] = ln.rsplit('|', 1)[-1]
-                      elif not ln.startswith(SKIP) and not is_path(ln):
-                          rule = ln
-                  prev = ln
-
-              ORDER = ['fatal', 'error', 'warning', 'information']
-              cell = lambda s: s.replace('|', '\\|')
-              by_sev = collections.Counter(i['sev'] for i in issues)
-              out = ['# FHIR Validation Report', '']
-              if not issues:
-                  out.append('No validation issues found.')
-              else:
-                  files = collections.Counter(i['file'] for i in issues if i['file'] != '-')
-                  rules = list(dict.fromkeys(i['rule'] for i in issues))
-                  out += ['**%s** in %d file(s), from %d rule(s).' % (
-                          ', '.join('%d %s%s' % (by_sev[s], s, '' if by_sev[s] == 1 else 's')
-                                    for s in ORDER if by_sev[s]),
-                          len(files), len(rules)), '',
-                          '| Rule | Errors | Warnings | Info |', '|---|--:|--:|--:|']
-                  for r in rules:
-                      c = collections.Counter(i['sev'] for i in issues if i['rule'] == r)
-                      out.append('| %s | %d | %d | %d |' % (cell(r), c['error'] + c['fatal'],
-                                                            c['warning'], c['information']))
-                  top = files.most_common(10)
-                  out += ['', '## Files with the most issues', '']
-                  if len(files) > len(top):
-                      out += ['Showing the top %d of %d files.' % (len(top), len(files)), '']
-                  out += ['| File | Issues |', '|---|--:|']
-                  out += ['| `%s` | %d |' % (f, c) for f, c in top]
-                  out += ['', '## Issues per rule']
-                  for r in rules:
-                      out += ['', '### %s' % r, '',
-                              '| Severity | File | Code | Location | Message |', '|---|---|---|---|---|']
-                      for i in sorted((i for i in issues if i['rule'] == r),
-                                      key=lambda i: (ORDER.index(i['sev']), i['file'])):
-                          out.append('| %s | `%s` | `%s` | `%s` | %s |' % (
-                              i['sev'], i['file'], i['code'], i['loc'] or '-', cell(i['msg'])))
-
-              report = '\n'.join(out) + '\n'
-              open('validation-report.md', 'w', encoding='utf-8').write(report)
-              print(report)
-              sys.exit(1 if by_sev['error'] + by_sev['fatal'] else 0)
-              PY
+            # The gate: exits 1 on errors, and still writes the Bundle for the steps below.
+            # RUNNER_TEMP is outside the checkout, so the next fhir check does not read the file.
+            run: fhir check "$QC_RULE_SERIES" --fail-on error --output "$RUNNER_TEMP/qc.json"
 
           - name: Attach report to run summary
             if: always()
-            run: cat validation-report.md >> "$GITHUB_STEP_SUMMARY"
+            run: |
+              set -euo pipefail
+              python3 scripts/qc-report.py "$RUNNER_TEMP/qc.json"
+              cat validation-report.md >> "$GITHUB_STEP_SUMMARY"
 
-          - name: Publish validation artifacts
+          - name: Publish validation results
             if: always()
             uses: actions/upload-artifact@v4
             with:
               name: fhir-validation-results
-              path: validation-check.log
-
-.. note::
-   The inline Python is duplicated in both definitions on purpose, so the two stay comparable. In
-   your own repository you will probably want it in a file — ``scripts/validation-report.py`` — and
-   the step reduced to ``python3 scripts/validation-report.py``.
-
-Why the full example does not use ``--fail-on``
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Under ``set -euo pipefail``, ``fhir check --fail-on error`` makes the check step itself fail, so the report
-step never runs and you get no report on exactly the builds that need one. When a pipeline produces
-a report, let ``fhir check`` exit 0 and make the report step the gate.
-
-That is also why the summary and artifact steps carry ``condition: succeededOrFailed()`` and
-``if: always()``: without them, the report would only be published for builds that passed.
+              path: ${{ runner.temp }}/qc.json
 
 Running the same checks locally
 -------------------------------
@@ -724,150 +620,25 @@ The pipeline runs nothing you cannot run yourself. From your project folder:
 
      > fhir login email=<your email> password=<your password>
      > fhir restore
-     > fhir check myrules              #the same validation the pipeline runs
-     > fhir check myrules --fail-on error   #and the same exit code it gates on
+     > fhir check myrules --fail-on error --output ../qc.json   #the same check, exit code and Bundle
+     > python scripts/qc-report.py ../qc.json                   #the same report, in validation-report.md
 
-To reproduce the full example locally, including the markdown report, the script below runs the
-identical sequence and exits 1 exactly where CI would fail. Save it as ``Test-Validation.ps1``:
-
-.. code-block:: PowerShell
-
-    [CmdletBinding()]
-    param(
-        [string]$Series = 'myrules',
-        [string]$TerminalVersion = '4.0.0',
-        [switch]$Login,     # prompts for Simplifier credentials
-        [switch]$Restore    # re-resolve package.json dependencies
-    )
-
-    $ErrorActionPreference = 'Stop'
-
-    if (-not (Test-Path package.json)) {
-        throw "package.json not found. Run this from the repo root."
-    }
-
-    if (-not (Get-Command fhir -ErrorAction SilentlyContinue)) {
-        dotnet tool install --global Firely.Terminal --version $TerminalVersion
-    }
-    fhir -v
-
-    if ($Login) {
-        $cred = Get-Credential -Message 'Simplifier.net credentials'
-        fhir login "email=$($cred.UserName)" "password=$($cred.GetNetworkCredential().Password)"
-        if ($LASTEXITCODE -ne 0) { throw 'Simplifier login failed.' }
-    }
-
-    if ($Restore) {
-        fhir config regenerate on
-        fhir restore
-        if ($LASTEXITCODE -ne 0) { throw 'fhir restore failed - see the [Missing] packages above.' }
-    }
-
-    fhir check $Series | Tee-Object validation-check.log
-    if ($LASTEXITCODE -ne 0) {
-        throw "fhir check could not run (exit $LASTEXITCODE). A licensed series needs an active license - try -Login, or -Series free."
-    }
-
-    # The same report the pipeline builds, so you can preview the run summary locally.
-    # fhir check prints, per issue: the rule description, the file, "Error:/Warning: <message>", an
-    # optional "At: <fhirpath>" and a "<system>|<code>" line. Project-level rules report without a
-    # file. A file line is a bare path; a rule line is a sentence with spaces.
-    $sev = @{ Fatal = 'fatal'; Error = 'error'; Warning = 'warning'; Info = 'information'; Information = 'information' }
-    $order = @{ fatal = 0; error = 1; warning = 2; information = 3 }
-    $isPath = { param($s) $s.Trim() -and $s.Trim() -notmatch '\s' }
-
-    $lines = Get-Content validation-check.log
-    $issues = [System.Collections.ArrayList]::new()
-    $rule = '(no rule)'
-    $prev = ''
-    foreach ($ln in $lines) {
-        if ($ln.Trim() -and -not $ln.StartsWith(' ')) {
-            $key = ($ln -split ':', 2)[0]
-            if ($sev.ContainsKey($key)) {
-                [void]$issues.Add([pscustomobject]@{
-                    rule = $rule
-                    sev  = $sev[$key]
-                    file = if (& $isPath $prev) { $prev.Trim() } else { '-' }
-                    msg  = ($ln -split ': ', 2)[-1]
-                    loc  = ''
-                    code = ''
-                })
-            } elseif ($ln.StartsWith('At: ') -and $issues.Count) {
-                $issues[-1].loc = $ln.Substring(4)
-            } elseif ($ln -match '^https?://' -and $issues.Count) {
-                $issues[-1].code = ($ln -split '\|')[-1]
-            } elseif ($ln -notmatch '^(FAIL|STATUS|SUCCESS|Rule completed)' -and -not (& $isPath $ln)) {
-                $rule = $ln
-            }
-        }
-        $prev = $ln
-    }
-
-    $md = @('# FHIR Validation Report', '')
-    $counts = $issues | Group-Object sev | Sort-Object { $order[$_.Name] }
-    if (-not $issues) {
-        $md += 'No validation issues found.'
-    } else {
-        $files = $issues | Where-Object file -ne '-' | Group-Object file | Sort-Object Count -Descending
-        $rules = $issues.rule | Select-Object -Unique
-        $md += '**{0}** in {1} file(s), from {2} rule(s).' -f
-               (($counts | ForEach-Object { "$($_.Count) $($_.Name)$(if ($_.Count -ne 1) { 's' })" }) -join ', '),
-               $files.Count, $rules.Count
-        $md += @('', '| Rule | Errors | Warnings | Info |', '|---|--:|--:|--:|')
-        foreach ($r in $rules) {
-            $sub = $issues | Where-Object rule -eq $r
-            $md += '| {0} | {1} | {2} | {3} |' -f ($r -replace '\|', '\|'),
-                   @($sub | Where-Object sev -in 'error', 'fatal').Count,
-                   @($sub | Where-Object sev -eq 'warning').Count,
-                   @($sub | Where-Object sev -eq 'information').Count
-        }
-        $top = @($files | Select-Object -First 10)
-        $md += @('', '## Files with the most issues', '')
-        if ($files.Count -gt $top.Count) { $md += @("Showing the top $($top.Count) of $($files.Count) files.", '') }
-        $md += @('| File | Issues |', '|---|--:|')
-        $md += $top | ForEach-Object { "| ``$($_.Name)`` | $($_.Count) |" }
-        $md += @('', '## Issues per rule')
-        foreach ($r in $rules) {
-            $md += @('', "### $r", '', '| Severity | File | Code | Location | Message |', '|---|---|---|---|---|')
-            $md += $issues | Where-Object rule -eq $r | Sort-Object { $order[$_.sev] }, file | ForEach-Object {
-                $loc = if ($_.loc) { $_.loc } else { '-' }
-                "| $($_.sev) | ``$($_.file)`` | ``$($_.code)`` | ``$loc`` | $($_.msg -replace '\|', '\|') |"
-            }
-        }
-    }
-    $md -join "`n" | Set-Content validation-report.md -Encoding utf8
-
-    Write-Host "`nWrote validation-report.md (the report CI attaches to the build summary)." -ForegroundColor Cyan
-    foreach ($c in $counts) { Write-Host ("  {0,-12} {1}" -f $c.Name, $c.Count) }
-    if ($issues.sev -contains 'error' -or $issues.sev -contains 'fatal') {
-        Write-Host 'CI would FAIL this commit (errors present).' -ForegroundColor Red
-        exit 1
-    }
-
-.. code-block:: PowerShell
-
-    PS> .\Test-Validation.ps1                  # uses an existing login and restore
-    PS> .\Test-Validation.ps1 -Login -Restore  # first run, or after package.json changed
-    PS> .\Test-Validation.ps1 -Series free     # no license needed, but does not validate
-
-``-Login`` and ``-Restore`` are opt-in so that repeat runs stay fast — a restore only matters when
-``package.json`` changes.
-
-.. note::
-   The PowerShell script reimplements the pipeline's Python rather than sharing it, so that it runs
-   on a plain Windows box with nothing else installed. If you change the report layout, change both.
+The ``../`` keeps the Bundle outside your project folder, as in the pipeline. Run ``fhir restore``
+again only when ``package.json`` changes.
 
 Adapting the examples
 ---------------------
 
-* **Report without gating.** Drop the ``sys.exit(...)`` line at the end of the report step. The
-  report is still attached to the run, but findings no longer fail the build.
-* **Treat warnings as errors.** Add ``by_sev['warning']`` to the same ``sys.exit`` expression.
+* **Report without gating.** Drop ``--fail-on error`` from the check step. The report is still
+  attached to the run, but findings no longer fail the build.
+* **Treat warnings as errors.** Use ``--fail-on warning`` instead.
+* **XML instead of JSON.** ``--output qc.xml`` writes the same Bundle as XML. The report script reads
+  JSON only.
 * **Other platforms.** Jenkins, Bitbucket Pipelines and the rest need the same three
   things: a .NET SDK, ``dotnet tool install --global Firely.Terminal``, and the ``fhir`` commands
   above. Only the secret handling and the report plumbing are platform-specific.
-* **Runner requirements.** The examples use ``set -euo pipefail``, ``tee`` and ``python3``, so they
-  assume a Linux agent. ``ubuntu-latest`` on both GitHub and Azure DevOps has all three; the
+* **Runner requirements.** The examples use ``set -euo pipefail`` and ``python3``, so they
+  assume a Linux agent. ``ubuntu-latest`` on both GitHub and Azure DevOps has both; the
   ``dotnet/sdk`` container GitLab runs on does not ship ``python3``, so install it in the job (or
   use a GitLab-hosted runner image that has it) before reusing the report step there.
 * **A second opinion.** To also run the official HL7 Java validator, the
