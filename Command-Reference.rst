@@ -4,7 +4,7 @@
 Firely Terminal -- Command Reference
 ====================================
 
-This is a complete reference of all available commands in Firely Terminal **v4.0.0**.
+This is a complete reference of all available commands in Firely Terminal **v5.0.0**.
 You can also view this information from the command line by running ``fhir -h`` or ``fhir --help``.
 For help on a specific command, use ``fhir ? <command>``.
 
@@ -656,6 +656,9 @@ packages currently in the cache.
 
 If package name is provided it will show the closure of that.
 
+Each package is shown as ``name@version``. A package that is missing or refers back to itself is marked
+``[Missing]`` or ``[CircularReference]``.
+
 ----
 
 ``fhir contents``
@@ -699,11 +702,10 @@ set in the package.json manifest file.
    * - ``--direct``
      - flag
      - No
-     - 
+     - Only show the packages that ``package.json`` asks for
 
-Where the scope command shows the full scope of the current project, the dependencies command only shows
-the direct dependencies - the installed packages.
-<param name="direct">Only show direct dependencies</param>
+Lists the packages in the lock file, one line per package version. With ``--direct`` it lists only your
+direct dependencies. If there is no lock file yet, run ``fhir restore`` first.
 
 ----
 
@@ -885,6 +887,9 @@ Make sure you have done proper quality control and checked the content is right,
 before you publish a package. Once a package is published it can not be removed from the
 package server.
 
+A package that contains the same file path twice is refused before anything is uploaded, and the paths are
+listed. Paths that differ only in case, or in ``\`` versus ``/``, count as the same path.
+
 ----
 
 ``fhir restore``
@@ -902,8 +907,8 @@ The restore command will install all missing packages, including deep dependenci
 The restore command creates a file called fhirpkg.lock.json with the full list of dependencies.
 When using with git, there is no need to include this file in your repo.
 
-In case of collisions, the closest-and-latest strategy is followed
-A dependency closer to the root wins over a deep dependency, a higher version of a package wins over a lower version
+Every version of a package that the dependency tree brings in is kept. See :ref:`multiple_package_versions`.
+The restore stops when a package cannot be found.
 
 ----
 
@@ -1055,6 +1060,10 @@ Publishing
      - flag with value
      - No
      - Folder to save the output to. Default is '.bake'
+   * - ``--pin-canonicals``
+     - flag
+     - No
+     - Pins each canonical reference without a version to the version of the resource it resolves to
 
 The bake command runs a .bake.yaml script to generate published content. For the syntax of the
 bake scripts go to https://simplifier.net/docs/bake
@@ -1062,6 +1071,11 @@ bake scripts go to https://simplifier.net/docs/bake
 By default Bake saves the output of your bake to a folder called '.bake'.
 Bake runs automatically when you create a package using the 'pack' command.
 But then the output will then go directly into your package.
+
+Conformance resources without a version get the version of the package. See :ref:`pinning_references` for
+``--pin-canonicals``.
+
+The ``yamlgen`` action is no longer supported: a step that uses it is skipped with a warning.
 
 Note that bake is a licensed feature.
 
@@ -1083,13 +1097,20 @@ Note that bake is a licensed feature.
    * - ``<folder>``
      - string
      - No
-     - The folder to pack
+     - The folder to pack, which must contain ``package.json``. Default is the current folder
    * - ``--name``
      - flag with value
      - No
      - The file name of the saved package
+   * - ``--pin-canonicals``
+     - flag
+     - No
+     - Pins each canonical reference without a version to the version of the resource it resolves to
 
-The pack command creates a package from the contents of the current project.
+The pack command creates a package from the contents of a folder, by default the current folder. The
+``package.json``, the resources and the 'package.bake.yaml' script all come from that folder. The
+``package.json`` must be in the folder itself, not in a parent folder, and needs a name and a version.
+
 The resulting package file is a tarball (the FHIR package file format).
 The package file will be saved in the current folder.
 
@@ -1249,41 +1270,6 @@ You can switch validator engine with ``fhir config validate <flavor>``.
 To validate a whole project rather than a single resource - in a pipeline, for instance - use
 ``fhir check``, whose rule series validate every resource they parse. See :ref:`automating_quality_control`.
 
-Resource Generation
-===================
-
-``fhir yaml``
-~~~~~~~~~~~~~
-
-**Aliases:** ``fhir gen``, ``fhir yamlgen``, ``fhir yaml-gen``
-
-**Description:** Generate resources with YAML (licensed)
-
-.. list-table::
-   :header-rows: 1
-   :widths: 20 15 10 55
-
-   * - Parameter
-     - Type
-     - Required
-     - Description
-   * - ``<file>``
-     - string
-     - Yes
-     - The file containing yaml definitions
-   * - ``--types``
-     - flag
-     - No
-     - Display the types of values when rendered to the output
-   * - ``--output``
-     - flag with value
-     - No
-     - The format to render the results (instead of pushing them onto the stack).
-
-Generates FHIR resources from a yaml definition. By default the resources will be pushed to the stack.
-
-For information about the Yaml-Gen, visit https://simplifier.net/docs/yamlgen
-
 Scope
 =====
 
@@ -1329,7 +1315,9 @@ of resource/id. For example: Patient/f201.
      - The canonical of the resource to search for
 
 The resolve command tries to find a resource with the given canonical in the current scope.
-If it is found, the resource is fetched and put on top of the resource stack.
+If it is found, the resource is fetched and put on top of the resource stack. Add a version to get exactly
+that one, for example ``fhir resolve "http://example.org/fhir/StructureDefinition/bp|1.0.0"``. See
+:ref:`resolving_references`.
 
 ----
 

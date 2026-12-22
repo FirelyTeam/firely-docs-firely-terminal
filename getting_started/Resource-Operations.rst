@@ -182,6 +182,9 @@ resource itself, to data types, Extensions and ValueSets. It will look
 into your project (current folder) and any packages, whether dependencies
 or dependencies of dependencies (etc.) to find all these assets.
 
+The same asset can be in scope in more than one version. See :ref:`resolving_references` for which one
+is used.
+
 Output
 ------
 

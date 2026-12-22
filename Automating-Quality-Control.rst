@@ -289,7 +289,7 @@ The smallest pipeline that gates
 
           - name: Install Firely Terminal
             run: |
-              dotnet tool install --global Firely.Terminal --version 4.0.0
+              dotnet tool install --global Firely.Terminal --version 5.0.0
               fhir -v
 
           - name: Validate
@@ -324,7 +324,7 @@ The smallest pipeline that gates
 
       - script: |
           set -euo pipefail
-          dotnet tool install --global Firely.Terminal --version 4.0.0
+          dotnet tool install --global Firely.Terminal --version 5.0.0
           fhir -v
         displayName: Install Firely Terminal
 
@@ -349,7 +349,7 @@ job in the .NET SDK image and put the global tools folder on the ``PATH`` yourse
         - if: $CI_COMMIT_BRANCH == "main"
         - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       before_script:
-        - dotnet tool install --global Firely.Terminal --version 4.0.0
+        - dotnet tool install --global Firely.Terminal --version 5.0.0
         - export PATH="$PATH:$HOME/.dotnet/tools"
         - fhir -v
       script:
@@ -487,7 +487,7 @@ the issue. The code in ``issue.details.coding`` tells you what kind of issue it 
       vmImage: ubuntu-latest
 
     variables:
-      FIRELY_TERMINAL_VERSION: 4.0.0
+      FIRELY_TERMINAL_VERSION: 5.0.0
       # Rule series name = the "<series>.rules.yaml" filename prefix, not a path.
       QC_RULE_SERIES: myrules
       # Outside the checkout, or the next fhir check reads it as part of the project.
@@ -555,7 +555,7 @@ the issue. The code in ``issue.details.coding`` tells you what kind of issue it 
       workflow_dispatch:
 
     env:
-      FIRELY_TERMINAL_VERSION: 4.0.0
+      FIRELY_TERMINAL_VERSION: 5.0.0
       # Rule series name = the "<series>.rules.yaml" filename prefix, not a path.
       QC_RULE_SERIES: myrules
 

@@ -73,17 +73,70 @@ Run it manually after cloning an existing project from Git, after editing ``pack
 after :ref:`changing the package feed <private_package_feeds>`.
 
 .. note::
-   In case of version collisions the *closest-and-latest* strategy is used: a dependency closer to the
-   root of the tree wins over a deep dependency, and a higher version wins over a lower one.
-
    There is no need to commit ``fhirpkg.lock.json`` to your repository; ``restore`` regenerates it.
+
+   Firely Terminal 5.0.0 writes this file in a new format, which 4.0.0 and earlier cannot read. If you see
+   *Cannot deserialize the current JSON array* in an older version, run ``fhir restore`` with that version.
+
+.. _multiple_package_versions:
+
+Multiple versions of the same package
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When one dependency brings in ``1.0.0`` of a package and another brings in ``2.0.0``, ``restore`` keeps
+both in scope. ``fhir closure`` shows which package asked for which version:
+
+.. code-block:: Bash
+
+   > fhir closure
+   - my.project@1.0.0
+     - a.package@1.0.0
+       - b.package@1.0.0 [UpdateAvailable]
+     - c.package@1.0.0
+       - b.package@2.0.0
+
+To depend on two versions of the same package yourself, give one of them an npm-style alias in
+``package.json`` and run ``fhir restore``:
+
+.. code-block:: json
+
+   "dependencies": {
+     "hl7.fhir.us.core": "7.0.0",
+     "uscore610@npm:hl7.fhir.us.core": "6.1.0"
+   }
+
+.. _resolving_references:
+
+How references are resolved
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With several versions in scope, the same canonical URL can be defined more than once. Validation,
+snapshot generation, ``fhir resolve`` and FQL choose between them as Simplifier does:
+
+* A reference **with a version**, such as ``http://example.org/fhir/StructureDefinition/bp|1.0.0``,
+  resolves to that version. If it is not in scope, the reference does not resolve.
+* A reference **without a version** resolves to the first of these that defines it:
+
+  #. your own project;
+  #. for core profiles, data types, logical models, operation definitions, capability statements and
+     compartment definitions: the core package of your project's FHIR version (R4 and later);
+  #. the latest version of that resource in scope.
+
+.. note::
+   Value sets and code systems follow the latest-version rule, also the ones from FHIR core. If a
+   dependency republishes them with a higher version, that version is used. For example, with
+   ``hl7.fhir.uv.xver-r5.r4`` 0.1.0 in scope, the R4 Questionnaire item type ``choice`` is reported as an
+   error, because R5 no longer has that code. Simplifier reports the same.
+
+See :ref:`how references are resolved on Simplifier <simplifier_docs:canonical_resolution>` for the full
+rules, including what "latest" means when versions are not SemVer.
 
 Inspecting your project
 -----------------------
 
 .. code-block:: Bash
 
-   > fhir deps           #your direct dependencies (short for 'fhir dependencies')
+   > fhir deps --direct  #your direct dependencies (short for 'fhir dependencies')
    > fhir scope          #every package in scope, direct and deep
    > fhir closure        #the dependency tree, showing where each package comes from
 
@@ -193,10 +246,45 @@ Creating and publishing a package
 
    > fhir pack
    > fhir pack --name mypackage.tgz
+   > fhir pack myfolder                 #packs another folder
 
 If a ``package.bake.yaml`` is present, bake runs as part of ``pack`` and its output goes straight into
 the package. Use ``fhir bake`` to preview that same output in a ``.bake`` folder without building a
 package. Bake is a licensed feature.
+
+The folder you pack needs its own ``package.json``, with a name and a version. The resources and the
+``package.bake.yaml`` come from that folder too. The package file is saved in the current folder.
+
+Conformance resources without a version get the version of the package. A version that is already there is
+kept.
+
+.. note::
+   In STU3, R4 and R4B, Measure, PlanDefinition and ActivityDefinition do not get the package version.
+   Set it yourself in those resources.
+
+.. _pinning_references:
+
+Pinning canonical references
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A canonical reference without a version resolves to whatever is in scope, which can change when a
+dependency changes. Pin the references to keep a published package pointing at the versions you built and
+tested against:
+
+.. code-block:: Bash
+
+   > fhir pack --pin-canonicals
+   > fhir bake --pin-canonicals    #preview the pinned resources in the .bake folder
+
+Each reference without a version gets the version of the resource it :ref:`resolves to
+<resolving_references>`. References to resources in your own project get the version of that resource,
+which is the package version if it has none. Your source files do not change.
+
+References that already have a version, and references that cannot be resolved, stay as they are. To see
+beforehand what will happen to each reference, run the :ref:`canonical-pinning check <check_pinning>`.
+
+Publishing
+~~~~~~~~~~
 
 Publishing a package to the package server requires a license and a Simplifier login:
 
@@ -208,6 +296,9 @@ Publishing a package to the package server requires a license and a Simplifier l
 The ``--first`` flag is required for the very first version of a package, to prevent accidental
 publishing of a mistyped package name. If your project has a feed configured, the package is published
 to that feed — see :ref:`private_package_feeds`.
+
+``publish-package`` refuses a package that contains the same file path twice, and lists the paths. Rebuild
+the package with ``fhir pack`` and publish it again.
 
 .. warning::
    Once a package version is published it cannot be removed from the package server. Run your
