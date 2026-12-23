@@ -7,7 +7,7 @@ This page contains the release notes of the current major version of Firely Term
 Current Release
 ~~~~~~~~~~~~~~~
 
-Release 5.0.0, December 22nd, 2026
+Release 5.0.0, December 23rd, 2026
 ----------------------------------
 
 Firely Terminal 5.0.0 keeps several versions of the same package in scope, resolves references the way Simplifier does, and can pin canonical references when you create a package.
