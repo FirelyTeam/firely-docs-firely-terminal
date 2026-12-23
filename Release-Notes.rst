@@ -1,11 +1,70 @@
 Release Notes
 =============
 
-This page contains the release notes of the current major version of Firely Terminal (v4).
+This page contains the release notes of the current major version of Firely Terminal (v5).
 
 
 Current Release
 ~~~~~~~~~~~~~~~
+
+Release 5.0.0, December 22nd, 2026
+----------------------------------
+
+Firely Terminal 5.0.0 keeps several versions of the same package in scope, resolves references the way Simplifier does, and can pin canonical references when you create a package.
+
+.. important::
+
+   This is a major release with breaking changes:
+
+   - **The lock file has a new format.** Firely Terminal 4.0.0 and earlier cannot read a ``fhirpkg.lock.json`` written by 5.0.0. If you keep that file in Git, update your colleagues and your pipelines at the same time. To go back to an older version, run ``fhir restore`` with that version.
+   - **Your validation results can change.** The version in a reference is now respected, and a reference without a version can resolve to a newer definition than before.
+   - **fhir pack is stricter.** The packed folder needs its own ``package.json``, with a name and a version.
+   - **fhir yaml and fhir db are removed**, and a ``yamlgen`` step in a bake script no longer generates resources.
+
+Multiple versions of the same package in scope
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``fhir restore`` now keeps every version of a package that the dependency tree brings in, instead of one. It stops only when a package is missing, and no longer reports version conflicts or circular references. See :ref:`multiple_package_versions`.
+- ``package.json`` accepts npm-style aliases, so a project can depend on two versions of the same package directly, for example ``"uscore610@npm:hl7.fhir.us.core": "6.1.0"``.
+- ``fhir restore`` writes ``fhirpkg.lock.json`` in a new format. Firely Terminal 5.0.0 still reads the old format. Run ``fhir restore`` after updating to bring in every version.
+- ``fhir dependencies`` now lists the lock file, with one line per package version. ``--direct`` shows only the packages your ``package.json`` asks for.
+- ``fhir closure`` shows each package as ``name@version`` and marks only missing packages, circular references and warnings.
+- FQL queries over the scope read each file from its own package version.
+
+Resolving references
+^^^^^^^^^^^^^^^^^^^^
+
+- A reference that names a version, such as ``http://example.org/fhir/StructureDefinition/bp|1.0.0``, now resolves to that version. Before, the version was ignored. If that version is not in scope, validation reports an error.
+- A reference without a version resolves in your project first, and otherwise to the latest version of that resource in scope. See :ref:`resolving_references`.
+- Core profiles, data types, logical models, operation definitions, capability statements and compartment definitions come from the core package of your project's own FHIR version (R4 and later), even when a dependency brings in another.
+- Value sets and code systems follow the latest-version rule. A dependency that republishes core terminology with a higher version can make valid codes fail: with ``hl7.fhir.uv.xver-r5.r4`` 0.1.0 in scope, the R4 item type ``choice`` is reported as an error, as it is on Simplifier.
+
+Creating packages
+^^^^^^^^^^^^^^^^^
+
+- New: ``--pin-canonicals`` on ``fhir pack`` and ``fhir bake`` pins each canonical reference without a version to the version it resolves to. It is off by default. References that already have a version, or that cannot be resolved, stay as they are. See :ref:`pinning_references`.
+- New: a ``canonical-pinning`` Quality Control action reports per reference what ``--pin-canonicals`` will do. It is in none of the built-in series, so add it to your own rules file. See :ref:`quality_control`.
+- ``fhir pack`` and ``fhir bake`` now give conformance resources without a version the version of the package. Existing versions are kept. In STU3, R4 and R4B, Measure, PlanDefinition and ActivityDefinition are not filled.
+- ``fhir pack <folder>`` now packs that folder: its own ``package.json``, resources and bake script. Before, it packed the current folder.
+- ``fhir pack`` needs a ``package.json`` in the packed folder itself, and no longer looks in parent folders.
+- ``fhir pack`` stops when ``package.json`` has no name or no version.
+
+YamlGen and package databases removed
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``fhir yaml`` and ``fhir db`` are removed.
+- A bake script with a ``yamlgen`` step still runs, but the step is skipped with a warning.
+
+Other improvements & maintenance
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``fhir publish-package`` refuses a package that contains the same file path twice, and lists the paths. Paths that differ only in case, or in ``\`` versus ``/``, count as the same.
+- Mime types, such as ``Attachment.contentType``, are now validated. Before, you got a warning that the terminology service failed; now a wrong mime type is an error.
+- Upgraded to Firely .NET SDK 6.9.
+
+
+Previous releases
+~~~~~~~~~~~~~~~~~
 
 Release 4.0.0, October 30th, 2026
 ----------------------------------
@@ -71,9 +130,6 @@ Other improvements & maintenance
 - ``fhir diff`` now also compares the files in a package's ``openapi`` and ``other`` folders.
 - Updated dependencies to address known vulnerabilities in MessagePack and SQLite.
 
-
-Previous releases
-~~~~~~~~~~~~~~~~~
 
 Release 3.5.0, February 20th, 2026
 ------------------------------------

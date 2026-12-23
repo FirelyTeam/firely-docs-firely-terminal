@@ -112,6 +112,45 @@ You can write your own rules. A rule set lives in a file named ``<series>.rules.
 Note that a series is a **name, not a path**: Firely Terminal looks for ``<series>.rules.yaml`` in
 your project folder.
 
+.. _check_pinning:
+
+Checking canonical pinning
+--------------------------
+
+The ``canonical-pinning`` action reports what ``fhir pack --pin-canonicals`` will do with each canonical
+reference in your project. It is not in any of the series above, so add it to a rule set of your own, for
+example ``pinning.rules.yaml``:
+
+.. code-block:: yaml
+
+   - name: pinning
+     action: canonical-pinning
+
+Run it with ``fhir check pinning``, in the folder you are going to pack. It gives these codes:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 15 45
+
+   * - Code
+     - Severity
+     - What happens to the reference
+   * - ``PINNING_ALREADY_PINNED``
+     - information
+     - It already has a version, which is kept.
+   * - ``PINNING_MULTIPLE_OCCURRENCES``
+     - information
+     - The canonical is defined more than once in scope. The message lists where, and which version the
+       reference is pinned to.
+   * - ``PINNING_MISSING``
+     - warning
+     - It cannot be resolved, so it is not pinned. Check the dependencies in your ``package.json``.
+   * - ``PINNING_UNVERSIONED_FOUND``
+     - warning
+     - It resolves to a resource in a dependency that has no version, so it is not pinned.
+
+See :ref:`pinning_references`.
+
 Further reading
 ---------------
 
