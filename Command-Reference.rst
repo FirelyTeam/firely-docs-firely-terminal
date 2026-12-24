@@ -163,6 +163,8 @@ By default: take the resource on the top of the stack.
 Configuration
 =============
 
+For an overview of all settings and where they are stored, see :ref:`settings`.
+
 ``fhir logging``
 ~~~~~~~~~~~~~~~~
 
@@ -257,7 +259,8 @@ used for all FHIR related commands.
      - No
      - Possible values: All, Snapshots, ValueSets, Off
 
-You can configure whether and what to inflate when a package is installed. When StructureDefinitions get
+You can configure what ``fhir inflate`` creates when you run it without ``--snapshot`` or ``--expand``.
+Installing or restoring a package does not inflate it. When StructureDefinitions get
 snapshots and ValueSets are expanded, you get more reliable results of what the author intended to convey,
 but inflation might fail when models are incomplete. And inflation might also interfere with other tools
 using the package contents, since they are altered.

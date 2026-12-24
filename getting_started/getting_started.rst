@@ -12,3 +12,4 @@ Below you will find some stepping stones for getting started with Firely Termina
   InstallingFirelyTerminal
   Quick-Overview
   Resource-Operations
+  Settings
